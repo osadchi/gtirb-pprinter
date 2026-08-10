@@ -28,8 +28,16 @@
 #pragma warning(disable : 4456) // variable shadowing warning
 #endif                          // __GNUC__
 #include <boost/filesystem.hpp>
+#if __has_include(<boost/process/search_path.hpp>)
 #include <boost/process/search_path.hpp>
+#else
+#include <boost/process/v1/search_path.hpp>
+#endif
+#if __has_include(<boost/process/system.hpp>)
 #include <boost/process/system.hpp>
+#else
+#include <boost/process/v1/system.hpp>
+#endif
 #include <iostream>
 #ifdef __GNUC__
 #pragma GCC diagnostic pop

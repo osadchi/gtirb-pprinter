@@ -1,6 +1,7 @@
 #ifndef GTPPRINT_PARSER_H
 #define GTPPRINT_PARSER_H
 #include <boost/filesystem.hpp>
+#include <map>
 #include <optional>
 #include <regex>
 #include <string_view>

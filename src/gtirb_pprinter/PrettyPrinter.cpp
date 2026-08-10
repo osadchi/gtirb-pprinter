@@ -523,7 +523,7 @@ void PrettyPrinterBase::printBlockContents(std::ostream& os,
   gtirb::Addr addr = *x.getAddress();
   os << '\n';
 
-  cs_insn* insn;
+  cs_insn* insn = nullptr;
   cs_option(this->csHandle, CS_OPT_DETAIL, CS_OPT_ON);
   size_t count = cs_disasm(this->csHandle, x.rawBytes<uint8_t>() + offset,
                            x.getSize() - offset,
