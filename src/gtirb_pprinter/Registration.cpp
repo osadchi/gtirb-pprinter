@@ -40,6 +40,7 @@ void registerAuxDataTypes() {
   gtirb::AuxDataContainer::registerAuxDataType<PeImportedSymbols>();
   gtirb::AuxDataContainer::registerAuxDataType<PeExportedSymbols>();
   gtirb::AuxDataContainer::registerAuxDataType<PeSafeExceptionHandlers>();
+  gtirb::AuxDataContainer::registerAuxDataType<PeDataDirectories>();
   gtirb::AuxDataContainer::registerAuxDataType<ExportEntries>();
   gtirb::AuxDataContainer::registerAuxDataType<ImportEntries>();
   gtirb::AuxDataContainer::registerAuxDataType<ElfSymbolInfo>();

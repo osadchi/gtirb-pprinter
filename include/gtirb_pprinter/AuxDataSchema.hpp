@@ -68,6 +68,12 @@ struct DataDirectories {
   typedef std::vector<std::tuple<std::string, uint64_t, uint64_t>> Type;
 };
 
+/// \brief Auxiliary data for PE data-directory names, addresses, and sizes.
+struct PeDataDirectories {
+  static constexpr const char* Name = "peDataDirectories";
+  typedef std::vector<std::tuple<std::string, uint64_t, uint64_t>> Type;
+};
+
 /// \brief Auxiliary data for the UUIDs of imported symbols in a PE file.
 struct PeImportedSymbols {
   static constexpr const char* Name = "peImportedSymbols";

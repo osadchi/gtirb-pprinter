@@ -106,12 +106,16 @@ protected:
   void printHeader(std::ostream& os) override;
   void printFooter(std::ostream& os) override;
 
+  void printSection(std::ostream& os,
+                    const gtirb::Section& section) override;
   void printSectionHeader(std::ostream& os,
                           const gtirb::Section& section) override;
   void printSectionHeaderDirective(std::ostream& os,
                                    const gtirb::Section& section) override;
   void printSectionProperties(std::ostream& os,
                               const gtirb::Section& section) override;
+  void printSectionFooter(std::ostream& os,
+                          const gtirb::Section& section) override;
   void printSectionFooterDirective(std::ostream& os,
                                    const gtirb::Section& addr) override;
 
@@ -153,6 +157,9 @@ protected:
   void printByte(std::ostream& os, std::byte byte) override;
   void printZeroDataBlock(std::ostream& os, const gtirb::DataBlock& dataObject,
                           uint64_t offset) override;
+  void printBlockContents(std::ostream& os,
+                          const gtirb::DataBlock& dataObject,
+                          uint64_t offset) override;
 
   bool printSymbolReference(std::ostream& os,
                             const gtirb::Symbol* symbol) override;
@@ -168,6 +175,17 @@ private:
   std::unordered_set<gtirb::UUID> Imports;
   std::unordered_set<gtirb::UUID> Exports;
   std::unordered_map<gtirb::UUID, std::string> RenamedSections;
+
+  bool isLinkerInfoSection(const gtirb::Section& Section) const;
+  bool isExceptionDirectorySection(const gtirb::Section& Section) const;
+  bool isThreadLocalSection(const gtirb::Section& Section) const;
+  bool printExceptionDirectoryBlockContents(
+      std::ostream& Os, const gtirb::DataBlock& DataObject, uint64_t Offset);
+  std::string getMasmSectionName(const gtirb::Section& Section) const;
+  std::optional<std::string>
+  getMasmSectionAlias(const gtirb::Section& Section) const;
+  std::optional<uint64_t>
+  getMasmSegmentAlignment(const gtirb::Section& Section);
 };
 
 class DEBLOAT_PRETTYPRINTER_EXPORT_API MasmPrettyPrinterFactory

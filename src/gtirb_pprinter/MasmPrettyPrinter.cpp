@@ -262,9 +262,113 @@ void MasmPrettyPrinter::printHeader(std::ostream& os) {
        << "\n";
   }
   printIncludes(os);
+
+  bool UsesDotName = false;
+  bool PrintsLinkerInfo = false;
+  for (const auto& Section : module.sections()) {
+    if (isLinkerInfoSection(Section) && !shouldSkip(policy, Section)) {
+      PrintsLinkerInfo = true;
+      UsesDotName |= !Section.getName().empty() &&
+                     Section.getName().front() == '.';
+    }
+  }
+  if (UsesDotName) {
+    os << "OPTION DOTNAME\n";
+  }
+  if (PrintsLinkerInfo) {
+    for (const auto& Section : module.sections()) {
+      if (isLinkerInfoSection(Section) && !shouldSkip(policy, Section)) {
+        PrettyPrinterBase::printSection(os, Section);
+      }
+    }
+    os << '\n';
+  }
+
   printExterns(os);
   if (EntryPoint) {
     os << masmSyntax.global() << " " << (*EntryPoint)->getName() << "\n";
+  }
+}
+
+bool
+MasmPrettyPrinter::isLinkerInfoSection(const gtirb::Section& Section) const {
+  if (const auto Properties = aux_data::getSectionProperties(Section)) {
+    return (std::get<1>(*Properties) & IMAGE_SCN_LNK_INFO) != 0;
+  }
+  return false;
+}
+
+bool MasmPrettyPrinter::isExceptionDirectorySection(
+    const gtirb::Section& Section) const {
+  const auto* Directories =
+      module.getAuxData<gtirb::schema::PeDataDirectories>();
+  const auto Address = Section.getAddress();
+  const auto Size = Section.getSize();
+  if (!Directories || !Address || !Size) {
+    return false;
+  }
+  const uint64_t SectionAddress = static_cast<uint64_t>(*Address);
+  for (const auto& [Name, DirectoryAddress, DirectorySize] : *Directories) {
+    if (Name == "EXCEPTION_TABLE" && DirectorySize != 0 &&
+        DirectoryAddress == SectionAddress && DirectorySize == *Size) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MasmPrettyPrinter::isThreadLocalSection(
+    const gtirb::Section& Section) const {
+  return Section.isFlagSet(gtirb::SectionFlag::ThreadLocal);
+}
+
+std::string MasmPrettyPrinter::getMasmSectionName(
+    const gtirb::Section& Section) const {
+  if (isLinkerInfoSection(Section) && !Section.getName().empty() &&
+      Section.getName().front() == '.') {
+    return Section.getName();
+  }
+  return syntax.formatSectionName(Section.getName());
+}
+
+std::optional<std::string> MasmPrettyPrinter::getMasmSectionAlias(
+    const gtirb::Section& Section) const {
+  if (isExceptionDirectorySection(Section)) {
+    return ".pdata";
+  }
+  if (isThreadLocalSection(Section)) {
+    if (Section.getName().rfind(".tls", 0) == 0) {
+      return Section.getName();
+    }
+    return ".tls";
+  }
+  return std::nullopt;
+}
+
+std::optional<uint64_t> MasmPrettyPrinter::getMasmSegmentAlignment(
+    const gtirb::Section& Section) {
+  if (!isThreadLocalSection(Section)) {
+    return std::nullopt;
+  }
+  uint64_t MaxAlignment = 0;
+  for (const auto& Block : Section.blocks()) {
+    if (const auto* DB = gtirb::dyn_cast<gtirb::DataBlock>(&Block)) {
+      if (const auto Alignment = PrettyPrinterBase::getAlignment(*DB)) {
+        MaxAlignment = std::max(MaxAlignment, *Alignment);
+      }
+    }
+  }
+  if (MaxAlignment > 0 && MaxAlignment <= 8192 &&
+      (MaxAlignment & (MaxAlignment - 1)) == 0) {
+    return MaxAlignment;
+  }
+  return std::nullopt;
+}
+
+void MasmPrettyPrinter::printSection(std::ostream& os,
+                                     const gtirb::Section& Section) {
+  if (!isLinkerInfoSection(Section)) {
+    PrettyPrinterBase::printSection(os, Section);
   }
 }
 
@@ -279,6 +383,12 @@ void UasmPrettyPrinter::printHeader(std::ostream& os) {
 
 void MasmPrettyPrinter::printSectionHeader(std::ostream& os,
                                            const gtirb::Section& section) {
+  if (isLinkerInfoSection(section)) {
+    printSectionHeaderDirective(os, section);
+    printSectionProperties(os, section);
+    os << '\n';
+    return;
+  }
   std::string sectionName = section.getName();
   os << '\n';
   printBar(os);
@@ -293,7 +403,7 @@ void MasmPrettyPrinter::printSectionHeader(std::ostream& os,
 
 void MasmPrettyPrinter::printSectionHeaderDirective(
     std::ostream& Stream, const gtirb::Section& Section) {
-  std::string Name = syntax.formatSectionName(Section.getName());
+  std::string Name = getMasmSectionName(Section);
 
   if (Name.empty()) {
     gtirb::UUID UUID = Section.getUUID();
@@ -321,6 +431,16 @@ MasmPrettyPrinter::getAlignment(const gtirb::DataBlock& Block) {
   // being aligned to only 16-bytes.
   const gtirb::ByteInterval* BI = Block.getByteInterval();
   const gtirb::Section* Section = BI->getSection();
+  if (isLinkerInfoSection(*Section)) {
+    return std::nullopt;
+  }
+  if (isThreadLocalSection(*Section)) {
+    if (const auto SegmentAlignment = getMasmSegmentAlignment(*Section)) {
+      if (Align && *Align <= *SegmentAlignment) {
+        return std::nullopt;
+      }
+    }
+  }
   std::string SecName = Section->getName();
   if (SecName == ".data") {
     if (auto SecAddr = Section->getAddress()) {
@@ -337,8 +457,70 @@ MasmPrettyPrinter::getAlignment(const gtirb::DataBlock& Block) {
 void MasmPrettyPrinter::printSectionProperties(std::ostream& os,
                                                const gtirb::Section& section) {
   // Skip printing section properties for predefined segments.
-  std::string Name = syntax.formatSectionName(section.getName());
+  std::string Name = getMasmSectionName(section);
   if (Name == "_TEXT" || Name == "_DATA") {
+    return;
+  }
+
+  const bool LinkerInfo = isLinkerInfoSection(section);
+  const bool ExceptionDirectory = isExceptionDirectorySection(section);
+  const bool ThreadLocal = isThreadLocalSection(section);
+  if (LinkerInfo || ExceptionDirectory || ThreadLocal) {
+    if (LinkerInfo) {
+      os << " INFO";
+    }
+
+    if (const auto Alignment = getMasmSegmentAlignment(section)) {
+      switch (*Alignment) {
+      case 1:
+        os << " BYTE";
+        break;
+      case 2:
+        os << " WORD";
+        break;
+      case 4:
+        os << " DWORD";
+        break;
+      case 16:
+        os << " PARA";
+        break;
+      case 256:
+        os << " PAGE";
+        break;
+      default:
+        os << " ALIGN(" << *Alignment << ")";
+        break;
+      }
+    }
+
+    if (const auto SectionProperties = aux_data::getSectionProperties(section)) {
+      const uint64_t Flags = std::get<1>(*SectionProperties);
+      if (Flags & IMAGE_SCN_MEM_READ)
+        os << " READ";
+      if (Flags & IMAGE_SCN_MEM_WRITE)
+        os << " WRITE";
+      if (Flags & IMAGE_SCN_MEM_EXECUTE)
+        os << " EXECUTE";
+      if (Flags & IMAGE_SCN_MEM_SHARED)
+        os << " SHARED";
+      if (Flags & IMAGE_SCN_MEM_NOT_PAGED)
+        os << " NOPAGE";
+      if (Flags & IMAGE_SCN_MEM_NOT_CACHED)
+        os << " NOCACHE";
+      if (Flags & IMAGE_SCN_MEM_DISCARDABLE)
+        os << " DISCARD";
+
+      if (const auto Alias = getMasmSectionAlias(section)) {
+        std::string EscapedAlias = *Alias;
+        boost::replace_all(EscapedAlias, "'", "''");
+        os << " ALIAS('" << EscapedAlias << "')";
+      }
+
+      if (Flags & IMAGE_SCN_CNT_CODE)
+        os << " 'CODE'";
+      if (Flags & IMAGE_SCN_CNT_INITIALIZED_DATA)
+        os << " 'DATA'";
+    }
     return;
   }
 
@@ -398,9 +580,18 @@ void MasmPrettyPrinter::printSectionProperties(std::ostream& os,
   }
 };
 
+void MasmPrettyPrinter::printSectionFooter(
+    std::ostream& Stream, const gtirb::Section& Section) {
+  if (isLinkerInfoSection(Section)) {
+    printSectionFooterDirective(Stream, Section);
+    return;
+  }
+  PrettyPrinterBase::printSectionFooter(Stream, Section);
+}
+
 void MasmPrettyPrinter::printSectionFooterDirective(
     std::ostream& Stream, const gtirb::Section& Section) {
-  std::string Name = syntax.formatSectionName(Section.getName());
+  std::string Name = getMasmSectionName(Section);
   if (RenamedSections.count(Section.getUUID())) {
     Name = RenamedSections[Section.getUUID()];
   }
@@ -837,6 +1028,134 @@ void MasmPrettyPrinter::printZeroDataBlock(std::ostream& os,
                                            uint64_t offset) {
   os << syntax.tab();
   os << "DB " << (dataObject.getSize() - offset) << " DUP(0)" << '\n';
+}
+
+void MasmPrettyPrinter::printBlockContents(
+    std::ostream& os, const gtirb::DataBlock& DataObject, uint64_t Offset) {
+  const auto* Section = DataObject.getByteInterval()->getSection();
+  if (Section && isExceptionDirectorySection(*Section) &&
+      printExceptionDirectoryBlockContents(os, DataObject, Offset)) {
+    return;
+  }
+
+  if (!Section || !isLinkerInfoSection(*Section) ||
+      Offset >= DataObject.getSize()) {
+    PrettyPrinterBase::printBlockContents(os, DataObject, Offset);
+    return;
+  }
+
+  for (uint64_t I = Offset; I < DataObject.getSize(); ++I) {
+    if (DataObject.getByteInterval()->getSymbolicExpression(
+            DataObject.getOffset() + I)) {
+      PrettyPrinterBase::printBlockContents(os, DataObject, Offset);
+      return;
+    }
+  }
+
+  auto Bytes = DataObject.bytes<uint8_t>();
+  for (auto It = Bytes.begin() + Offset; It != Bytes.end(); ++It) {
+    if (!std::isprint(static_cast<unsigned char>(*It))) {
+      PrettyPrinterBase::printBlockContents(os, DataObject, Offset);
+      return;
+    }
+  }
+
+  std::string Chunk;
+  auto Flush = [&]() {
+    if (Chunk.empty()) {
+      return;
+    }
+    boost::replace_all(Chunk, "'", "''");
+    os << syntax.string() << " '" << Chunk << "'\n";
+    Chunk.clear();
+  };
+  for (auto It = Bytes.begin() + Offset; It != Bytes.end(); ++It) {
+    if (Chunk.size() == 64) {
+      Flush();
+    }
+    Chunk.push_back(static_cast<char>(*It));
+  }
+  Flush();
+}
+
+bool MasmPrettyPrinter::printExceptionDirectoryBlockContents(
+    std::ostream& Os, const gtirb::DataBlock& DataObject, uint64_t Offset) {
+  // An x64 PE exception directory is an array of IMAGE_RUNTIME_FUNCTION_ENTRY
+  // records. Each record contains three 32-bit image-relative addresses. MASM
+  // accepts the three initializers on one DWORD directive, which also preserves
+  // the record structure represented by the PE directory.
+  if (module.getISA() != gtirb::ISA::X64 ||
+      module.getFileFormat() != gtirb::FileFormat::PE ||
+      LstMode != ListingAssembler || Offset >= DataObject.getSize()) {
+    return false;
+  }
+
+  const auto* ByteInterval = DataObject.getByteInterval();
+  const auto* Section = ByteInterval->getSection();
+  const auto DataAddress = DataObject.getAddress();
+  const auto SectionAddress = Section ? Section->getAddress() : std::nullopt;
+  if (!Section || !DataAddress || !SectionAddress ||
+      static_cast<uint64_t>(*DataAddress) + Offset <
+          static_cast<uint64_t>(*SectionAddress) ||
+      (static_cast<uint64_t>(*DataAddress) + Offset -
+       static_cast<uint64_t>(*SectionAddress)) % 12 != 0 ||
+      (DataObject.getSize() - Offset) % 12 != 0) {
+    return false;
+  }
+
+  // Validate the complete block before emitting anything. If the GTIRB does
+  // not describe a regular runtime-function array, use the normal data path.
+  for (uint64_t I = Offset; I < DataObject.getSize(); ++I) {
+    auto Expressions = ByteInterval->findSymbolicExpressionsAtOffset(
+        DataObject.getOffset() + I);
+    if ((I - Offset) % 4 == 0) {
+      if (Expressions.empty() ||
+          getSymbolicExpressionSize(Expressions.front()) != 4) {
+        return false;
+      }
+      const auto& Expression = Expressions.front().getSymbolicExpression();
+      if (!std::holds_alternative<gtirb::SymAddrConst>(Expression) &&
+          !std::holds_alternative<gtirb::SymAddrAddr>(Expression)) {
+        return false;
+      }
+    } else if (!Expressions.empty()) {
+      return false;
+    }
+  }
+
+  for (uint64_t I = Offset; I < DataObject.getSize(); I += 12) {
+    const gtirb::Addr EA = *DataAddress + I;
+    std::stringstream DataLine;
+    printEA(DataLine, EA);
+
+    auto First = ByteInterval->findSymbolicExpressionsAtOffset(
+        DataObject.getOffset() + I);
+    printSymbolicDataType(DataLine, First.front(), 4, std::nullopt);
+    DataLine << ' ';
+
+    for (uint64_t Field = 0; Field < 3; ++Field) {
+      if (Field != 0) {
+        DataLine << ',';
+      }
+      auto Expressions = ByteInterval->findSymbolicExpressionsAtOffset(
+          DataObject.getOffset() + I + Field * 4);
+      const auto& Expression = Expressions.front().getSymbolicExpression();
+      m_accum_comment.clear();
+      if (const auto* SAC = std::get_if<gtirb::SymAddrConst>(&Expression)) {
+        printSymbolicExpression(DataLine, SAC, true);
+      } else if (const auto* SAA =
+                     std::get_if<gtirb::SymAddrAddr>(&Expression)) {
+        printSymbolicExpression(DataLine, SAA, true);
+      } else {
+        return false;
+      }
+    }
+
+    printCommentableLine(DataLine, Os, EA);
+    Os << '\n';
+    printSymbolicDataFollowingComments(Os, EA);
+  }
+  return true;
 }
 
 bool MasmPrettyPrinter::printSymbolReference(std::ostream& Stream,
