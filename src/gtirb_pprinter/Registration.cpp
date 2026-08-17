@@ -40,7 +40,15 @@ void registerAuxDataTypes() {
   gtirb::AuxDataContainer::registerAuxDataType<PeImportedSymbols>();
   gtirb::AuxDataContainer::registerAuxDataType<PeExportedSymbols>();
   gtirb::AuxDataContainer::registerAuxDataType<PeSafeExceptionHandlers>();
-  gtirb::AuxDataContainer::registerAuxDataType<PeDataDirectories>();
+  gtirb::AuxDataContainer::registerAuxDataType<PPrinterPeDataDirectories>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmAddressAliases>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmPCRelativeAliases>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmPCRelativeOffsets>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmPCEquates>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmDataTypes>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmDataGroups>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmFixedPadding>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmExplicitByteBlocks>();
   gtirb::AuxDataContainer::registerAuxDataType<ExportEntries>();
   gtirb::AuxDataContainer::registerAuxDataType<ImportEntries>();
   gtirb::AuxDataContainer::registerAuxDataType<ElfSymbolInfo>();

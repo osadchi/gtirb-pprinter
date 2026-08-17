@@ -144,6 +144,7 @@ protected:
                                          gtirb::Addr pc) override;
   void printIntegralSymbol(std::ostream& os,
                            const gtirb::Symbol& symbol) override;
+  void printIntegralSymbols(std::ostream& os) override;
   void printUndefinedSymbol(std::ostream& /*os*/,
                             const gtirb::Symbol& /*symbol*/) override{};
 
@@ -155,6 +156,7 @@ protected:
                                bool inData = false) override;
 
   void printByte(std::ostream& os, std::byte byte) override;
+  void printBlock(std::ostream& os, const gtirb::DataBlock& Block) override;
   void printZeroDataBlock(std::ostream& os, const gtirb::DataBlock& dataObject,
                           uint64_t offset) override;
   void printBlockContents(std::ostream& os,
@@ -175,6 +177,26 @@ private:
   std::unordered_set<gtirb::UUID> Imports;
   std::unordered_set<gtirb::UUID> Exports;
   std::unordered_map<gtirb::UUID, std::string> RenamedSections;
+  std::unordered_map<gtirb::UUID, const gtirb::Symbol*> AddressAliases;
+  std::vector<std::pair<const gtirb::Symbol*, const gtirb::Symbol*>>
+      OrderedAddressAliases;
+  std::unordered_set<gtirb::UUID> PCRelativeAliases;
+  std::unordered_set<gtirb::UUID> PrintedPCRelativeAliases;
+  std::unordered_set<gtirb::UUID> PCEquates;
+  std::unordered_map<gtirb::UUID, std::vector<const gtirb::Symbol*>>
+      PCRelativeAliasesByAnchor;
+  std::unordered_map<
+      const gtirb::ByteInterval*,
+      std::unordered_map<uint64_t, std::vector<const gtirb::Symbol*>>>
+      PCRelativeAliasesByOffset;
+  const gtirb::schema::MasmDataTypes::Type* DataTypes{};
+  std::unordered_map<
+      const gtirb::ByteInterval*,
+      std::unordered_map<uint64_t,
+                         std::tuple<uint64_t, uint64_t, uint64_t>>>
+      DataGroups;
+  const gtirb::schema::MasmExplicitByteBlocks::Type* ExplicitByteBlocks{};
+  std::unordered_map<gtirb::UUID, uint64_t> FixedPadding;
 
   bool isLinkerInfoSection(const gtirb::Section& Section) const;
   bool isExceptionDirectorySection(const gtirb::Section& Section) const;

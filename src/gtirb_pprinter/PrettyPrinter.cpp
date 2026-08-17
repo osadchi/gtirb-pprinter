@@ -778,7 +778,13 @@ void PrettyPrinterBase::printInstruction(std::ostream& os,
   ////////////////////////////////////////////////////////////////////
   // special cases
 
-  if (inst.id == X86_INS_NOP || inst.id == ARM64_INS_NOP) {
+  const bool IsX86Nop =
+      (module.getISA() == gtirb::ISA::IA32 ||
+       module.getISA() == gtirb::ISA::X64) &&
+      inst.id == X86_INS_NOP;
+  const bool IsArm64Nop = module.getISA() == gtirb::ISA::ARM64 &&
+                          inst.id == ARM64_INS_NOP;
+  if (IsX86Nop || IsArm64Nop) {
     uint64_t i = 0;
     do {
       std::stringstream InstructLine;
@@ -1558,6 +1564,13 @@ PrettyPrinterBase::getAlignmentImpl(const BlockType& Block) {
         return Alignment;
       }
     }
+  }
+
+  // A zero-sized anchor emits no bytes and must not acquire an inferred
+  // address alignment of its own. Any explicit block/interval/section
+  // alignment above remains authoritative for deliberately aligned anchors.
+  if (Block.getSize() == 0) {
+    return std::nullopt;
   }
 
   // if the section is an array section, print the ISA's array section width

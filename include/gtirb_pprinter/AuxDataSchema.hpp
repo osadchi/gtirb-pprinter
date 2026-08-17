@@ -69,9 +69,58 @@ struct DataDirectories {
 };
 
 /// \brief Auxiliary data for PE data-directory names, addresses, and sizes.
-struct PeDataDirectories {
+struct PPrinterPeDataDirectories {
   static constexpr const char* Name = "peDataDirectories";
   typedef std::vector<std::tuple<std::string, uint64_t, uint64_t>> Type;
+};
+
+/// \brief MASM source-level address aliases that must remain distinct symbols.
+struct MasmAddressAliases {
+  static constexpr const char* Name = "masmAddressAliases";
+  typedef std::map<gtirb::UUID, gtirb::UUID> Type;
+};
+
+/// \brief MASM aliases emitted relative to a distinct anchor symbol.
+struct MasmPCRelativeAliases {
+  static constexpr const char* Name = "masmPCRelativeAliases";
+  typedef std::map<gtirb::UUID, gtirb::UUID> Type;
+};
+
+/// \brief MASM aliases emitted at exact byte-interval offsets.
+struct MasmPCRelativeOffsets {
+  static constexpr const char* Name = "masmPCRelativeOffsets";
+  typedef std::map<gtirb::UUID, gtirb::Offset> Type;
+};
+
+/// \brief MASM symbols emitted as `name = $` instead of labels.
+struct MasmPCEquates {
+  static constexpr const char* Name = "masmPCEquates";
+  typedef std::set<gtirb::UUID> Type;
+};
+
+/// \brief MASM concrete data directive widths at exact byte-interval offsets.
+struct MasmDataTypes {
+  static constexpr const char* Name = "masmDataTypes";
+  typedef std::map<gtirb::Offset, uint64_t> Type;
+};
+
+/// \brief MASM concrete data rows preserved as grouped values or DUP forms.
+struct MasmDataGroups {
+  static constexpr const char* Name = "masmDataGroups";
+  typedef std::map<gtirb::Offset,
+                   std::tuple<uint64_t, uint64_t, uint64_t>> Type;
+};
+
+/// \brief Fixed zero padding emitted before selected MASM blocks.
+struct MasmFixedPadding {
+  static constexpr const char* Name = "masmFixedPadding";
+  typedef std::map<gtirb::UUID, uint64_t> Type;
+};
+
+/// \brief Zero data blocks that MASM should render as explicit BYTE rows.
+struct MasmExplicitByteBlocks {
+  static constexpr const char* Name = "masmExplicitByteBlocks";
+  typedef std::set<gtirb::Offset> Type;
 };
 
 /// \brief Auxiliary data for the UUIDs of imported symbols in a PE file.

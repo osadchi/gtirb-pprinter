@@ -125,6 +125,108 @@ MasmPrettyPrinter::MasmPrettyPrinter(gtirb::Context& context_,
   for (const auto& UUID : aux_data::getPeExportedSymbols(module)) {
     Exports.insert(UUID);
   }
+
+  DataTypes = module.getAuxData<gtirb::schema::MasmDataTypes>();
+  if (const auto* Groups =
+          module.getAuxData<gtirb::schema::MasmDataGroups>()) {
+    for (const auto& [GroupOffset, Description] : *Groups) {
+      const auto* Interval = gtirb::dyn_cast_or_null<gtirb::ByteInterval>(
+          gtirb::Node::getByUUID(context, GroupOffset.ElementId));
+      if (Interval)
+        DataGroups[Interval].emplace(GroupOffset.Displacement, Description);
+    }
+  }
+  ExplicitByteBlocks =
+      module.getAuxData<gtirb::schema::MasmExplicitByteBlocks>();
+  if (const auto* Padding =
+          module.getAuxData<gtirb::schema::MasmFixedPadding>()) {
+    FixedPadding.insert(Padding->begin(), Padding->end());
+  }
+
+  if (const auto* Aliases =
+          module.getAuxData<gtirb::schema::MasmAddressAliases>()) {
+    for (const auto& [AliasUUID, CanonicalUUID] : *Aliases) {
+      const auto* Alias = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, AliasUUID));
+      const auto* Canonical = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, CanonicalUUID));
+      if (!Alias || !Canonical || !Alias->getAddress() ||
+          Alias->getAddress() != Canonical->getAddress()) {
+        continue;
+      }
+      AddressAliases.emplace(Alias->getUUID(), Canonical);
+      OrderedAddressAliases.emplace_back(Alias, Canonical);
+    }
+  }
+  std::sort(OrderedAddressAliases.begin(), OrderedAddressAliases.end(),
+            [](const auto& Left, const auto& Right) {
+              const uint64_t LeftAddress =
+                  static_cast<uint64_t>(*Left.first->getAddress());
+              const uint64_t RightAddress =
+                  static_cast<uint64_t>(*Right.first->getAddress());
+              return std::tie(LeftAddress, Left.first->getName()) <
+                     std::tie(RightAddress, Right.first->getName());
+            });
+
+  if (const auto* Aliases =
+          module.getAuxData<gtirb::schema::MasmPCRelativeAliases>()) {
+    for (const auto& [AliasUUID, AnchorUUID] : *Aliases) {
+      const auto* Alias = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, AliasUUID));
+      const auto* Anchor = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, AnchorUUID));
+      if (!Alias || !Anchor || !Alias->getAddress() ||
+          !Anchor->getAddress() || Alias == Anchor) {
+        continue;
+      }
+      PCRelativeAliases.insert(Alias->getUUID());
+      PCRelativeAliasesByAnchor[Anchor->getUUID()].push_back(Alias);
+    }
+    for (auto& [Anchor, RelativeAliases] : PCRelativeAliasesByAnchor) {
+      (void)Anchor;
+      std::sort(RelativeAliases.begin(), RelativeAliases.end(),
+                [](const auto* Left, const auto* Right) {
+                  const uint64_t LeftAddress =
+                      static_cast<uint64_t>(*Left->getAddress());
+                  const uint64_t RightAddress =
+                      static_cast<uint64_t>(*Right->getAddress());
+                  return std::tie(LeftAddress, Left->getName()) <
+                         std::tie(RightAddress, Right->getName());
+                });
+    }
+  }
+  if (const auto* Aliases =
+          module.getAuxData<gtirb::schema::MasmPCRelativeOffsets>()) {
+    for (const auto& [AliasUUID, AnchorOffset] : *Aliases) {
+      const auto* Alias = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, AliasUUID));
+      const auto* Interval = gtirb::dyn_cast_or_null<gtirb::ByteInterval>(
+          gtirb::Node::getByUUID(context, AnchorOffset.ElementId));
+      if (!Alias || !Alias->getAddress() || !Interval) continue;
+      PCRelativeAliases.insert(Alias->getUUID());
+      PCRelativeAliasesByOffset[Interval][AnchorOffset.Displacement].push_back(
+          Alias);
+    }
+    for (auto& [Interval, ByDisplacement] : PCRelativeAliasesByOffset) {
+      (void)Interval;
+      for (auto& [Displacement, RelativeAliases] : ByDisplacement) {
+        (void)Displacement;
+        std::sort(RelativeAliases.begin(), RelativeAliases.end(),
+                  [](const auto* Left, const auto* Right) {
+                    const uint64_t LeftAddress =
+                        static_cast<uint64_t>(*Left->getAddress());
+                    const uint64_t RightAddress =
+                        static_cast<uint64_t>(*Right->getAddress());
+                    return std::tie(LeftAddress, Left->getName()) <
+                           std::tie(RightAddress, Right->getName());
+                  });
+      }
+    }
+  }
+  if (const auto* Equates =
+          module.getAuxData<gtirb::schema::MasmPCEquates>()) {
+    PCEquates.insert(Equates->begin(), Equates->end());
+  }
 }
 
 void MasmPrettyPrinter::printIncludes(std::ostream& os) {
@@ -301,7 +403,7 @@ MasmPrettyPrinter::isLinkerInfoSection(const gtirb::Section& Section) const {
 bool MasmPrettyPrinter::isExceptionDirectorySection(
     const gtirb::Section& Section) const {
   const auto* Directories =
-      module.getAuxData<gtirb::schema::PeDataDirectories>();
+      module.getAuxData<gtirb::schema::PPrinterPeDataDirectories>();
   const auto Address = Section.getAddress();
   const auto Size = Section.getSize();
   if (!Directories || !Address || !Size) {
@@ -367,7 +469,9 @@ std::optional<uint64_t> MasmPrettyPrinter::getMasmSegmentAlignment(
 
 void MasmPrettyPrinter::printSection(std::ostream& os,
                                      const gtirb::Section& Section) {
-  if (!isLinkerInfoSection(Section)) {
+  if (!isLinkerInfoSection(Section) &&
+      !isExceptionDirectorySection(Section) &&
+      !isThreadLocalSection(Section)) {
     PrettyPrinterBase::printSection(os, Section);
   }
 }
@@ -419,6 +523,9 @@ void MasmPrettyPrinter::printSectionHeaderDirective(
 
 std::optional<uint64_t>
 MasmPrettyPrinter::getAlignment(const gtirb::DataBlock& Block) {
+  if (FixedPadding.count(Block.getUUID()) != 0) {
+    return std::nullopt;
+  }
   std::optional<uint64_t> Align = PrettyPrinterBase::getAlignment(Block);
 
   // If the Block's Section is ".data" ("_DATA"), which is a predefined
@@ -447,10 +554,10 @@ MasmPrettyPrinter::getAlignment(const gtirb::DataBlock& Block) {
       if (auto SecAlign = PrettyPrinterBase::getAlignment(*SecAddr)) {
         if (Align > SecAlign) {
           return SecAlign;
-        }
       }
     }
   }
+}
   return Align;
 }
 
@@ -779,16 +886,53 @@ std::string MasmPrettyPrinter::getRegisterName(unsigned int Reg) const {
 
 void MasmPrettyPrinter::printSymbolDefinition(std::ostream& Stream,
                                               const gtirb::Symbol& Symbol) {
+  if (PCEquates.count(Symbol.getUUID()) != 0) {
+    Stream << getSymbolName(Symbol) << " = " << syntax.programCounter() << '\n';
+    return;
+  }
+  if (const auto Found = PCRelativeAliasesByAnchor.find(Symbol.getUUID());
+      Found != PCRelativeAliasesByAnchor.end() && Symbol.getAddress()) {
+    for (const auto* Alias : Found->second) {
+      Stream << getSymbolName(*Alias) << " = " << syntax.programCounter();
+      if (*Alias->getAddress() > *Symbol.getAddress()) {
+        Stream << " + " << (*Alias->getAddress() - *Symbol.getAddress());
+      } else if (*Alias->getAddress() < *Symbol.getAddress()) {
+        Stream << " - " << (*Symbol.getAddress() - *Alias->getAddress());
+      }
+      Stream << '\n';
+    }
+  }
+  if (PCRelativeAliases.count(Symbol.getUUID()) != 0) {
+    return;
+  }
+  if (AddressAliases.count(Symbol.getUUID()) != 0) {
+    return;
+  }
   std::string Name = getSymbolName(Symbol);
   // In MASM procedures can be exported by declaring "PROC EXPORT"
   // Non-procedures (data) need to be declared "PUBLIC" AND
   // be specified in the .def file.
   bool Exported = Exports.count(Symbol.getUUID()) > 0;
-  if (Symbol.getReferent<gtirb::DataBlock>()) {
+  if (const auto* DataBlock = Symbol.getReferent<gtirb::DataBlock>()) {
     if (Exported) {
       Stream << syntax.global() << ' ' << Name << '\n';
     }
-    Stream << Name << (Symbol.getAtEnd() ? ":\n" : " ");
+    const std::string LowerName = ascii_str_tolower(Name);
+    const bool AddressGenerated =
+        LowerName.rfind("$l_", 0) == 0 || LowerName.rfind(".l_", 0) == 0 ||
+        LowerName.rfind("pd_", 0) == 0 || LowerName.rfind("fun_", 0) == 0 ||
+        LowerName.rfind("l_", 0) == 0;
+    const bool StartsWithSymbolicExpression =
+        DataBlock->getByteInterval()->getSymbolicExpression(
+            DataBlock->getOffset()) != nullptr;
+    if (!Symbol.getAtEnd() && !AddressGenerated &&
+        !StartsWithSymbolicExpression) {
+      Stream << Name << " LABEL BYTE\n";
+    } else if (Symbol.getAtEnd()) {
+      Stream << Name << (LowerName.rfind("pd_", 0) == 0 ? "::\n" : ":\n");
+    } else {
+      Stream << Name << ' ';
+    }
   } else {
     const gtirb::CodeBlock* Block = Symbol.getReferent<gtirb::CodeBlock>();
     bool SafeSeh = aux_data::getPeSafeExceptionHandlers(module).count(
@@ -820,6 +964,9 @@ void MasmPrettyPrinter::printFunctionEnd(std::ostream& OS,
 
 void MasmPrettyPrinter::printSymbolDefinitionRelativeToPC(
     std::ostream& os, const gtirb::Symbol& symbol, gtirb::Addr pc) {
+  if (PCRelativeAliases.count(symbol.getUUID()) != 0) {
+    return;
+  }
   auto symAddr = *symbol.getAddress();
 
   os << getSymbolName(symbol) << " = " << syntax.programCounter();
@@ -838,6 +985,13 @@ void MasmPrettyPrinter::printIntegralSymbol(std::ostream& os,
   }
   os << getSymbolName(symbol) << " = " << std::hex
      << static_cast<uint64_t>(*symbol.getAddress()) << "H\n";
+}
+
+void MasmPrettyPrinter::printIntegralSymbols(std::ostream& Os) {
+  PrettyPrinterBase::printIntegralSymbols(Os);
+  for (const auto& [Alias, Canonical] : OrderedAddressAliases) {
+    Os << getSymbolName(*Alias) << " = " << getSymbolName(*Canonical) << '\n';
+  }
 }
 
 void MasmPrettyPrinter::printOpRegdirect(std::ostream& os, const cs_insn& inst,
@@ -1023,15 +1177,39 @@ void MasmPrettyPrinter::printByte(std::ostream& os, std::byte byte) {
      << std::setw(2) << static_cast<uint32_t>(byte) << 'H' << std::dec;
 }
 
+void MasmPrettyPrinter::printBlock(std::ostream& os,
+                                   const gtirb::DataBlock& Block) {
+  if (const auto Padding = FixedPadding.find(Block.getUUID());
+      Padding != FixedPadding.end() && Padding->second != 0) {
+    os << syntax.tab() << "DB " << Padding->second << " DUP(0)\n";
+  }
+  PrettyPrinterBase::printBlock(os, Block);
+}
+
 void MasmPrettyPrinter::printZeroDataBlock(std::ostream& os,
                                            const gtirb::DataBlock& dataObject,
                                            uint64_t offset) {
+  const gtirb::Offset Key(dataObject.getByteInterval()->getUUID(),
+                          dataObject.getOffset() + offset);
+  if (ExplicitByteBlocks && ExplicitByteBlocks->count(Key) != 0) {
+    for (uint64_t I = offset; I < dataObject.getSize(); ++I) {
+      os << syntax.tab();
+      printByte(os, std::byte{0});
+      os << '\n';
+    }
+    return;
+  }
   os << syntax.tab();
   os << "DB " << (dataObject.getSize() - offset) << " DUP(0)" << '\n';
 }
 
 void MasmPrettyPrinter::printBlockContents(
     std::ostream& os, const gtirb::DataBlock& DataObject, uint64_t Offset) {
+  if (Offset >= DataObject.getSize()) {
+    return;
+  }
+  const gtirb::Offset Key(DataObject.getByteInterval()->getUUID(),
+                          DataObject.getOffset() + Offset);
   const auto* Section = DataObject.getByteInterval()->getSection();
   if (Section && isExceptionDirectorySection(*Section) &&
       printExceptionDirectoryBlockContents(os, DataObject, Offset)) {
@@ -1040,6 +1218,197 @@ void MasmPrettyPrinter::printBlockContents(
 
   if (!Section || !isLinkerInfoSection(*Section) ||
       Offset >= DataObject.getSize()) {
+    if (const auto GroupInterval =
+            DataGroups.find(DataObject.getByteInterval());
+        GroupInterval != DataGroups.end()) {
+      if (const auto Found = GroupInterval->second.find(
+              DataObject.getOffset() + Offset);
+          Found != GroupInterval->second.end()) {
+        const auto [Width, Count, EncodedStyle] = Found->second;
+        constexpr uint64_t PCRelativeMarker = uint64_t{1} << 63;
+        const uint64_t Style = EncodedStyle & ~PCRelativeMarker;
+        if ((EncodedStyle & PCRelativeMarker) != 0) {
+          const auto IntervalAliases =
+              PCRelativeAliasesByOffset.find(DataObject.getByteInterval());
+          if (IntervalAliases != PCRelativeAliasesByOffset.end()) {
+            const auto Aliases = IntervalAliases->second.find(
+                DataObject.getOffset() + Offset);
+            if (Aliases != IntervalAliases->second.end()) {
+              const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+              for (const auto* Alias : Aliases->second) {
+                if (!PrintedPCRelativeAliases.insert(Alias->getUUID()).second)
+                  continue;
+                os << getSymbolName(*Alias) << " = "
+                   << syntax.programCounter();
+                if (*Alias->getAddress() > EA)
+                  os << " + " << (*Alias->getAddress() - EA);
+                else if (*Alias->getAddress() < EA)
+                  os << " - " << (EA - *Alias->getAddress());
+                os << '\n';
+              }
+            }
+          }
+        }
+        const uint64_t Remaining = DataObject.getSize() - Offset;
+        if ((Width == 1 || Width == 2 || Width == 4 || Width == 8) &&
+            Count > 1 && Count <= Remaining / Width) {
+          const uint64_t Total = Width * Count;
+          bool HasSymbolicExpression = false;
+          for (uint64_t I = 0; I < Total; ++I) {
+            HasSymbolicExpression |=
+                DataObject.getByteInterval()->getSymbolicExpression(
+                    DataObject.getOffset() + Offset + I) != nullptr;
+          }
+          if (!HasSymbolicExpression) {
+            const auto Bytes = DataObject.bytes<uint8_t>();
+            auto ValueAt = [&](uint64_t Index) {
+              uint64_t Value = 0;
+              for (uint64_t I = 0; I < Width; ++I) {
+                Value |= static_cast<uint64_t>(
+                             *(Bytes.begin() + Offset + Index * Width + I))
+                         << (I * 8);
+              }
+              return Value;
+            };
+            bool ValidRepeat = Style != 1 || Width != 1;
+            if (Style == 1 && Width == 1) {
+              ValidRepeat = true;
+              const uint64_t Value = ValueAt(0);
+              for (uint64_t I = 1; I < Count; ++I)
+                ValidRepeat &= ValueAt(I) == Value;
+            }
+            if (ValidRepeat) {
+              const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+              std::stringstream DataLine;
+              printEA(DataLine, EA);
+              if (Style == 2 && Width == 1) {
+                DataLine << syntax.byteData() << " '";
+                for (uint64_t I = 0; I < Count; ++I) {
+                  const char Character = static_cast<char>(ValueAt(I));
+                  DataLine << Character;
+                  if (Character == '\'') DataLine << '\'';
+                }
+                DataLine << '\'';
+              } else if (Style == 1 && Width == 1) {
+                DataLine << "DB " << Count << " DUP(";
+                if (ValueAt(0) == 0)
+                  DataLine << '0';
+                else
+                  DataLine << "0" << std::hex << std::setfill('0')
+                           << std::setw(2) << ValueAt(0) << 'H' << std::dec;
+                DataLine << ')';
+              } else {
+                if (Width == 1)
+                  DataLine << syntax.byteData();
+                else if (Width == 2)
+                  DataLine << syntax.wordData();
+                else if (Width == 4)
+                  DataLine << syntax.longData();
+                else
+                  DataLine << syntax.quadData();
+                for (uint64_t I = 0; I < Count; ++I) {
+                  DataLine << (I == 0 ? " 0" : ", 0") << std::hex;
+                  if (Width == 1)
+                    DataLine << std::setfill('0') << std::setw(2);
+                  DataLine << ValueAt(I) << 'H' << std::dec;
+                }
+              }
+              printCommentableLine(DataLine, os, EA);
+              os << '\n';
+              if (Offset + Total < DataObject.getSize())
+                printBlockContents(os, DataObject, Offset + Total);
+              return;
+            }
+          }
+        }
+      }
+    }
+    if (DataTypes) {
+      auto NextType = DataTypes->lower_bound(Key);
+      if (const auto Found = DataTypes->find(Key); Found != DataTypes->end()) {
+        const uint64_t Width = Found->second;
+        if ((Width == 2 || Width == 4 || Width == 8) &&
+            Width <= DataObject.getSize() - Offset) {
+          bool HasSymbolicExpression = false;
+          for (uint64_t I = 0; I < Width; ++I) {
+            HasSymbolicExpression |=
+                DataObject.getByteInterval()->getSymbolicExpression(
+                    DataObject.getOffset() + Offset + I) != nullptr;
+          }
+          if (!HasSymbolicExpression) {
+            const auto Bytes = DataObject.bytes<uint8_t>();
+            uint64_t Value = 0;
+            for (uint64_t I = 0; I < Width; ++I) {
+              Value |= static_cast<uint64_t>(*(Bytes.begin() + Offset + I))
+                       << (I * 8);
+            }
+            std::stringstream DataLine;
+            const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+            printEA(DataLine, EA);
+            if (Width == 2)
+              DataLine << syntax.wordData();
+            else if (Width == 4)
+              DataLine << syntax.longData();
+            else
+              DataLine << syntax.quadData();
+            DataLine << " 0" << std::hex << Value << 'H' << std::dec;
+            printCommentableLine(DataLine, os, EA);
+            os << '\n';
+            if (Offset + Width < DataObject.getSize()) {
+              printBlockContents(os, DataObject, Offset + Width);
+            }
+            return;
+          }
+        }
+      }
+      const bool HasTypeAtOrAfter =
+          NextType != DataTypes->end() &&
+          NextType->first.ElementId ==
+              DataObject.getByteInterval()->getUUID() &&
+          NextType->first.Displacement <
+              DataObject.getOffset() + DataObject.getSize();
+      if (HasTypeAtOrAfter) {
+        if (auto Expressions =
+                DataObject.getByteInterval()->findSymbolicExpressionsAtOffset(
+                    DataObject.getOffset() + Offset);
+            !Expressions.empty()) {
+          const auto Expression = Expressions.front();
+          const uint64_t Width = getSymbolicExpressionSize(Expression);
+          if (Width == 0 || Width > DataObject.getSize() - Offset) {
+            PrettyPrinterBase::printBlockContents(os, DataObject, Offset);
+            return;
+          }
+          const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+          printComments(os, gtirb::Offset(DataObject.getUUID(), Offset), Width);
+          std::stringstream DataLine;
+          printEA(DataLine, EA);
+          printSymbolicData(DataLine, Expression, Width,
+                            aux_data::getEncodingType(DataObject));
+          printCommentableLine(DataLine, os, EA);
+          os << '\n';
+          printSymbolicDataFollowingComments(os, EA);
+          if (Offset + Width < DataObject.getSize()) {
+            printBlockContents(os, DataObject, Offset + Width);
+          }
+          return;
+        }
+
+        const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+        printComments(os, gtirb::Offset(DataObject.getUUID(), Offset), 1);
+        std::stringstream DataLine;
+        printEA(DataLine, EA);
+        const auto Bytes = DataObject.bytes<uint8_t>();
+        printByte(DataLine, static_cast<std::byte>(
+                                static_cast<unsigned char>(
+                                    *(Bytes.begin() + Offset))));
+        printCommentableLine(DataLine, os, EA);
+        os << '\n';
+        if (Offset + 1 < DataObject.getSize()) {
+          printBlockContents(os, DataObject, Offset + 1);
+        }
+        return;
+      }
+    }
     PrettyPrinterBase::printBlockContents(os, DataObject, Offset);
     return;
   }
@@ -1210,6 +1579,16 @@ void MasmPrettyPrinter::printString(std::ostream& Stream,
 }
 
 void MasmPrettyPrinter::printFooter(std::ostream& os) {
+  for (const auto& Section : module.sections()) {
+    if (isExceptionDirectorySection(Section)) {
+      PrettyPrinterBase::printSection(os, Section);
+    }
+  }
+  for (const auto& Section : module.sections()) {
+    if (isThreadLocalSection(Section)) {
+      PrettyPrinterBase::printSection(os, Section);
+    }
+  }
   os << '\n' << masmSyntax.end();
 }
 
