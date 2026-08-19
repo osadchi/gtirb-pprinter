@@ -936,6 +936,21 @@ void MasmPrettyPrinter::printInstruction(
   std::fill(Adjusted.bytes + Adjusted.size,
             Adjusted.bytes + sizeof(Adjusted.bytes), 0);
   AdjustedDetail.x86.prefix[1] = 0;
+  auto& Encoding = AdjustedDetail.x86.encoding;
+  if (Encoding.disp_offset) {
+    if (Encoding.disp_offset < PrefixCount)
+      throw std::runtime_error(
+          "redundant-prefix marker exceeds displacement offset");
+    Encoding.disp_offset =
+        static_cast<uint8_t>(Encoding.disp_offset - PrefixCount);
+  }
+  if (Encoding.imm_offset) {
+    if (Encoding.imm_offset < PrefixCount)
+      throw std::runtime_error(
+          "redundant-prefix marker exceeds immediate offset");
+    Encoding.imm_offset =
+        static_cast<uint8_t>(Encoding.imm_offset - PrefixCount);
+  }
   for (uint8_t Index = 0; Index < AdjustedDetail.x86.op_count; ++Index) {
     auto& Operand = AdjustedDetail.x86.operands[Index];
     const bool MatchingSegment =
