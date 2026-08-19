@@ -92,6 +92,18 @@ struct MasmPCRelativeOffsets {
   typedef std::map<gtirb::UUID, gtirb::Offset> Type;
 };
 
+/// \brief Conditional branches emitted relative to the current MASM PC.
+struct MasmPCRelativeBranches {
+  static constexpr const char* Name = "masmPCRelativeBranches";
+  typedef std::map<gtirb::Offset, uint64_t> Type;
+};
+
+/// \brief Leading redundant x64 DS prefixes emitted as one-byte MASM NOPs.
+struct MasmRedundantPrefixNops {
+  static constexpr const char* Name = "masmRedundantPrefixNops";
+  typedef std::map<gtirb::Offset, uint64_t> Type;
+};
+
 /// \brief MASM symbols emitted as `name = $` instead of labels.
 struct MasmPCEquates {
   static constexpr const char* Name = "masmPCEquates";
@@ -102,6 +114,12 @@ struct MasmPCEquates {
 struct MasmDataTypes {
   static constexpr const char* Name = "masmDataTypes";
   typedef std::map<gtirb::Offset, uint64_t> Type;
+};
+
+/// \brief IMAGEREL expressions whose nonzero addends must be emitted by MASM.
+struct MasmImageRelativeAddends {
+  static constexpr const char* Name = "masmImageRelativeAddends";
+  typedef std::set<gtirb::Offset> Type;
 };
 
 /// \brief MASM concrete data rows preserved as grouped values or DUP forms.

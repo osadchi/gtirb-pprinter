@@ -44,8 +44,11 @@ void registerAuxDataTypes() {
   gtirb::AuxDataContainer::registerAuxDataType<MasmAddressAliases>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmPCRelativeAliases>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmPCRelativeOffsets>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmPCRelativeBranches>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmRedundantPrefixNops>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmPCEquates>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmDataTypes>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmImageRelativeAddends>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmDataGroups>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmFixedPadding>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmExplicitByteBlocks>();

@@ -20,6 +20,7 @@
 #include "FileUtils.hpp"
 #include "StringUtils.hpp"
 #include "regex"
+#include <algorithm>
 #include <boost/algorithm/string/replace.hpp>
 #include <unordered_set>
 
@@ -127,6 +128,8 @@ MasmPrettyPrinter::MasmPrettyPrinter(gtirb::Context& context_,
   }
 
   DataTypes = module.getAuxData<gtirb::schema::MasmDataTypes>();
+  ImageRelativeAddendOffsets =
+      module.getAuxData<gtirb::schema::MasmImageRelativeAddends>();
   if (const auto* Groups =
           module.getAuxData<gtirb::schema::MasmDataGroups>()) {
     for (const auto& [GroupOffset, Description] : *Groups) {
@@ -221,6 +224,29 @@ MasmPrettyPrinter::MasmPrettyPrinter(gtirb::Context& context_,
                            std::tie(RightAddress, Right->getName());
                   });
       }
+    }
+  }
+  if (const auto* Branches =
+          module.getAuxData<gtirb::schema::MasmPCRelativeBranches>()) {
+    for (const auto& [Offset, Width] : *Branches) {
+      const auto* Interval = gtirb::dyn_cast_or_null<gtirb::ByteInterval>(
+          gtirb::Node::getByUUID(context, Offset.ElementId));
+      if (!Interval || !Interval->getAddress()) continue;
+      PCRelativeBranches.emplace(
+          static_cast<uint64_t>(*Interval->getAddress()) + Offset.Displacement,
+          Width);
+    }
+  }
+  if (const auto* PrefixNops =
+          module.getAuxData<gtirb::schema::MasmRedundantPrefixNops>()) {
+    for (const auto& [Offset, Count] : *PrefixNops) {
+      const auto* Interval = gtirb::dyn_cast_or_null<gtirb::ByteInterval>(
+          gtirb::Node::getByUUID(context, Offset.ElementId));
+      if (!Interval || !Interval->getAddress())
+        continue;
+      RedundantPrefixNops.emplace(
+          static_cast<uint64_t>(*Interval->getAddress()) + Offset.Displacement,
+          Count);
     }
   }
   if (const auto* Equates =
@@ -706,7 +732,7 @@ void MasmPrettyPrinter::printSectionFooterDirective(
 }
 
 void MasmPrettyPrinter::fixupInstruction(const gtirb::CodeBlock& block,
-                                         cs_insn& inst) {
+                                          cs_insn& inst) {
   PrettyPrinterBase::fixupInstruction(block, inst);
 
   cs_x86& Detail = inst.detail->x86;
@@ -719,8 +745,10 @@ void MasmPrettyPrinter::fixupInstruction(const gtirb::CodeBlock& block,
     }
   }
 
-  // PBLENDVB/BLENDVPS have an implicit third argument (XMM0) required by MASM
-  if (inst.id == X86_INS_PBLENDVB || inst.id == X86_INS_BLENDVPS) {
+  // These instructions have an implicit XMM0 argument that MASM requires to
+  // be written explicitly.
+  if (inst.id == X86_INS_PBLENDVB || inst.id == X86_INS_BLENDVPS ||
+      inst.id == X86_INS_SHA256RNDS2) {
     if (Detail.op_count == 2) {
       Detail.op_count = 3;
       cs_x86_op& Op = Detail.operands[2];
@@ -867,6 +895,60 @@ void MasmPrettyPrinter::fixupInstruction(const gtirb::CodeBlock& block,
   x86FixupInstruction(inst);
 }
 
+void MasmPrettyPrinter::printInstruction(
+    std::ostream& os, const gtirb::CodeBlock& block, const cs_insn& inst,
+    const gtirb::Offset& offset) {
+  // In 64-bit mode, repeated DS override bytes (3E) are semantically
+  // redundant. Capstone collapses all of them into one implicit DS memory
+  // segment, so printing the decoded instruction directly loses bytes. Keep
+  // layout and MASM semantics by rendering each leading 3E as a one-byte NOP,
+  // followed by the same decoded instruction without the redundant segment.
+  const auto Marker = RedundantPrefixNops.find(inst.address);
+  if (Marker == RedundantPrefixNops.end()) {
+    PrettyPrinterBase::printInstruction(os, block, inst, offset);
+    return;
+  }
+  const size_t PrefixCount = Marker->second;
+  const uint8_t PrefixByte = inst.bytes[0];
+  if (module.getISA() != gtirb::ISA::X64 || PrefixCount == 0 ||
+      PrefixCount >= inst.size || !inst.detail ||
+      (PrefixByte != 0x3e && PrefixByte != 0x36) ||
+      !std::all_of(inst.bytes, inst.bytes + PrefixCount,
+                   [PrefixByte](uint8_t Byte) {
+                     return Byte == PrefixByte;
+                   }) ||
+      inst.bytes[PrefixCount] == PrefixByte)
+    throw std::runtime_error(
+        "masmRedundantPrefixNops marker does not exactly cover leading x64 DS prefixes");
+
+  cs_insn PrefixNops{};
+  PrefixNops.id = X86_INS_NOP;
+  PrefixNops.address = inst.address;
+  PrefixNops.size = static_cast<uint16_t>(PrefixCount);
+  PrettyPrinterBase::printInstruction(os, block, PrefixNops, offset);
+
+  cs_insn Adjusted = inst;
+  cs_detail AdjustedDetail = *inst.detail;
+  Adjusted.detail = &AdjustedDetail;
+  Adjusted.address += PrefixCount;
+  Adjusted.size = static_cast<uint16_t>(Adjusted.size - PrefixCount);
+  std::copy_n(inst.bytes + PrefixCount, Adjusted.size, Adjusted.bytes);
+  std::fill(Adjusted.bytes + Adjusted.size,
+            Adjusted.bytes + sizeof(Adjusted.bytes), 0);
+  AdjustedDetail.x86.prefix[1] = 0;
+  for (uint8_t Index = 0; Index < AdjustedDetail.x86.op_count; ++Index) {
+    auto& Operand = AdjustedDetail.x86.operands[Index];
+    const bool MatchingSegment =
+        (PrefixByte == 0x3e && Operand.mem.segment == X86_REG_DS) ||
+        (PrefixByte == 0x36 && Operand.mem.segment == X86_REG_SS);
+    if (Operand.type == X86_OP_MEM && MatchingSegment)
+      Operand.mem.segment = X86_REG_INVALID;
+  }
+  const gtirb::Offset AdjustedOffset(offset.ElementId,
+                                     offset.Displacement + PrefixCount);
+  PrettyPrinterBase::printInstruction(os, block, Adjusted, AdjustedOffset);
+}
+
 std::optional<std::string>
 MasmPrettyPrinter::getForwardedSymbolName(const gtirb::Symbol* symbol) const {
   if (std::optional<std::string> Name =
@@ -925,7 +1007,27 @@ void MasmPrettyPrinter::printSymbolDefinition(std::ostream& Stream,
     const bool StartsWithSymbolicExpression =
         DataBlock->getByteInterval()->getSymbolicExpression(
             DataBlock->getOffset()) != nullptr;
-    if (!Symbol.getAtEnd() && !AddressGenerated &&
+    uint64_t TypedLabelWidth = 0;
+    if (DataTypes) {
+      const gtirb::Offset Key(DataBlock->getByteInterval()->getUUID(),
+                              DataBlock->getOffset());
+      if (const auto Found = DataTypes->find(Key); Found != DataTypes->end()) {
+        TypedLabelWidth = Found->second;
+      }
+    }
+    if (!Symbol.getAtEnd() && AddressGenerated &&
+        StartsWithSymbolicExpression &&
+        (TypedLabelWidth == 2 || TypedLabelWidth == 4 ||
+         TypedLabelWidth == 8)) {
+      Stream << Name << " LABEL ";
+      if (TypedLabelWidth == 2)
+        Stream << syntax.wordData();
+      else if (TypedLabelWidth == 4)
+        Stream << syntax.longData();
+      else
+        Stream << syntax.quadData();
+      Stream << '\n';
+    } else if (!Symbol.getAtEnd() && !AddressGenerated &&
         !StartsWithSymbolicExpression) {
       Stream << Name << " LABEL BYTE\n";
     } else if (Symbol.getAtEnd()) {
@@ -1013,6 +1115,25 @@ void MasmPrettyPrinter::printOpImmediate(
 
   bool is_call = cs_insn_group(this->csHandle, &inst, CS_GRP_CALL);
   bool is_jump = cs_insn_group(this->csHandle, &inst, CS_GRP_JUMP);
+
+  if (is_jump) {
+    if (const auto Marker = PCRelativeBranches.find(inst.address);
+        Marker != PCRelativeBranches.end()) {
+      const uint64_t Width = Marker->second;
+      const bool IsShort = Width == 1 && inst.size == 2 &&
+                           inst.bytes[0] == 0x75;
+      const bool IsNear = Width == 4 && inst.size == 6 &&
+                          inst.bytes[0] == 0x0f && inst.bytes[1] == 0x85;
+      if ((IsShort || IsNear) && std::string_view(inst.mnemonic) == "jne") {
+        os << (IsShort ? "SHORT " : "NEAR PTR ") << '$';
+        const int64_t Delta = static_cast<int64_t>(op.imm) -
+                              static_cast<int64_t>(inst.address);
+        if (Delta >= 0) os << '+';
+        os << Delta;
+        return;
+      }
+    }
+  }
 
   if (const gtirb::SymAddrConst* s = this->getSymbolicImmediate(symbolic)) {
     // The operand is symbolic.
@@ -1165,10 +1286,25 @@ void MasmPrettyPrinter::printSymbolicExpression(std::ostream& os,
   if (IsNotBranch && sexpr->Sym2 == ImageBase) {
     os << masmSyntax.imagerel() << ' ';
     printSymbolReference(os, sexpr->Sym1);
+    if (PrintImageRelativeAddend) {
+      printAddend(os, sexpr->Offset, false);
+    }
     return;
   }
 
   PrettyPrinterBase::printSymbolicExpression(os, sexpr, IsNotBranch);
+}
+
+void MasmPrettyPrinter::printSymbolicData(
+    std::ostream& os,
+    const gtirb::ByteInterval::ConstSymbolicExpressionElement& SEE,
+    uint64_t Size, std::optional<std::string> Type) {
+  const gtirb::Offset Key(SEE.getByteInterval()->getUUID(),SEE.getOffset());
+  const bool PreviousPrintImageRelativeAddend = PrintImageRelativeAddend;
+  PrintImageRelativeAddend = ImageRelativeAddendOffsets &&
+      ImageRelativeAddendOffsets->count(Key) != 0;
+  PrettyPrinterBase::printSymbolicData(os,SEE,Size,std::move(Type));
+  PrintImageRelativeAddend = PreviousPrintImageRelativeAddend;
 }
 
 void MasmPrettyPrinter::printByte(std::ostream& os, std::byte byte) {

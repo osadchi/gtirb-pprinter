@@ -103,6 +103,9 @@ protected:
 
   std::string getSymbolName(const gtirb::Symbol& Symbol) const override;
   void fixupInstruction(const gtirb::CodeBlock& block, cs_insn& inst) override;
+  void printInstruction(std::ostream& os, const gtirb::CodeBlock& block,
+                        const cs_insn& inst,
+                        const gtirb::Offset& offset) override;
   void printHeader(std::ostream& os) override;
   void printFooter(std::ostream& os) override;
 
@@ -154,6 +157,10 @@ protected:
   void printSymbolicExpression(std::ostream& os,
                                const gtirb::SymAddrAddr* sexpr,
                                bool inData = false) override;
+  void printSymbolicData(
+      std::ostream& os,
+      const gtirb::ByteInterval::ConstSymbolicExpressionElement& SEE,
+      uint64_t Size, std::optional<std::string> Type) override;
 
   void printByte(std::ostream& os, std::byte byte) override;
   void printBlock(std::ostream& os, const gtirb::DataBlock& Block) override;
@@ -189,7 +196,12 @@ private:
       const gtirb::ByteInterval*,
       std::unordered_map<uint64_t, std::vector<const gtirb::Symbol*>>>
       PCRelativeAliasesByOffset;
+  std::unordered_map<uint64_t, uint64_t> PCRelativeBranches;
+  std::unordered_map<uint64_t, uint64_t> RedundantPrefixNops;
   const gtirb::schema::MasmDataTypes::Type* DataTypes{};
+  const gtirb::schema::MasmImageRelativeAddends::Type*
+      ImageRelativeAddendOffsets{};
+  bool PrintImageRelativeAddend{false};
   std::unordered_map<
       const gtirb::ByteInterval*,
       std::unordered_map<uint64_t,
