@@ -163,7 +163,12 @@ protected:
       uint64_t Size, std::optional<std::string> Type) override;
 
   void printByte(std::ostream& os, std::byte byte) override;
+  void printEA(std::ostream& os, gtirb::Addr ea) override;
+  void printPCRelativeAliasesAtOffset(
+      std::ostream& os, const gtirb::ByteInterval* interval,
+      uint64_t displacement, gtirb::Addr ea);
   void printBlock(std::ostream& os, const gtirb::DataBlock& Block) override;
+  void printBlock(std::ostream& os, const gtirb::CodeBlock& Block) override;
   void printZeroDataBlock(std::ostream& os, const gtirb::DataBlock& dataObject,
                           uint64_t offset) override;
   void printBlockContents(std::ostream& os,
@@ -200,6 +205,15 @@ private:
   std::unordered_map<uint64_t, uint64_t> RedundantPrefixNops;
   const gtirb::schema::MasmDataTypes::Type* DataTypes{};
   std::unordered_set<gtirb::UUID> ByteLabels;
+  std::unordered_set<gtirb::UUID> InlineDataSymbolUUIDs;
+  std::unordered_set<gtirb::UUID> InlineDBSymbolUUIDs;
+  std::unordered_set<gtirb::UUID> InlineCodeSymbolUUIDs;
+  std::unordered_map<gtirb::UUID, const gtirb::Symbol*> InlineDataSymbols;
+  std::unordered_map<gtirb::UUID, const gtirb::Symbol*> InlineCodeSymbols;
+  const gtirb::Symbol* ActiveInlineDataSymbol{};
+  const gtirb::Symbol* ActiveInlineCodeSymbol{};
+  bool ActiveInlineDataSymbolPrinted{false};
+  bool ActiveInlineCodeSymbolPrinted{false};
   const gtirb::schema::MasmImageRelativeAddends::Type*
       ImageRelativeAddendOffsets{};
   bool PrintImageRelativeAddend{false};
@@ -210,6 +224,7 @@ private:
       DataGroups;
   const gtirb::schema::MasmExplicitByteBlocks::Type* ExplicitByteBlocks{};
   std::unordered_map<gtirb::UUID, uint64_t> FixedPadding;
+  std::unordered_map<gtirb::UUID, uint64_t> FixedNops;
 
   bool isLinkerInfoSection(const gtirb::Section& Section) const;
   bool isExceptionDirectorySection(const gtirb::Section& Section) const;

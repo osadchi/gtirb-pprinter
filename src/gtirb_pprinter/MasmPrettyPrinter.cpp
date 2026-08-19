@@ -131,6 +131,37 @@ MasmPrettyPrinter::MasmPrettyPrinter(gtirb::Context& context_,
   if (const auto* Labels =
           module.getAuxData<gtirb::schema::MasmByteLabels>())
     ByteLabels.insert(Labels->begin(), Labels->end());
+  if (const auto* Symbols =
+          module.getAuxData<gtirb::schema::MasmInlineDataSymbols>()) {
+    for (const auto& UUID : *Symbols) {
+      const auto* Symbol = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, UUID));
+      const auto* Block =
+          Symbol ? Symbol->getReferent<gtirb::DataBlock>() : nullptr;
+      if (!Symbol || !Block || Symbol->getAtEnd() ||
+          !InlineDataSymbols.emplace(Block->getUUID(), Symbol).second)
+        throw std::runtime_error(
+            "invalid or duplicate masmInlineDataSymbols marker");
+      InlineDataSymbolUUIDs.insert(UUID);
+    }
+  }
+  if (const auto* Symbols =
+          module.getAuxData<gtirb::schema::MasmInlineDBSymbols>())
+    InlineDBSymbolUUIDs.insert(Symbols->begin(), Symbols->end());
+  if (const auto* Symbols =
+          module.getAuxData<gtirb::schema::MasmInlineCodeSymbols>()) {
+    for (const auto& UUID : *Symbols) {
+      const auto* Symbol = gtirb::dyn_cast_or_null<gtirb::Symbol>(
+          gtirb::Node::getByUUID(context, UUID));
+      const auto* Block =
+          Symbol ? Symbol->getReferent<gtirb::CodeBlock>() : nullptr;
+      if (!Symbol || !Block || Symbol->getAtEnd() ||
+          !InlineCodeSymbols.emplace(Block->getUUID(), Symbol).second)
+        throw std::runtime_error(
+            "invalid or duplicate masmInlineCodeSymbols marker");
+      InlineCodeSymbolUUIDs.insert(UUID);
+    }
+  }
   ImageRelativeAddendOffsets =
       module.getAuxData<gtirb::schema::MasmImageRelativeAddends>();
   if (const auto* Groups =
@@ -148,6 +179,9 @@ MasmPrettyPrinter::MasmPrettyPrinter(gtirb::Context& context_,
           module.getAuxData<gtirb::schema::MasmFixedPadding>()) {
     FixedPadding.insert(Padding->begin(), Padding->end());
   }
+  if (const auto* Nops =
+          module.getAuxData<gtirb::schema::MasmFixedNops>())
+    FixedNops.insert(Nops->begin(), Nops->end());
 
   if (const auto* Aliases =
           module.getAuxData<gtirb::schema::MasmAddressAliases>()) {
@@ -901,6 +935,26 @@ void MasmPrettyPrinter::fixupInstruction(const gtirb::CodeBlock& block,
 void MasmPrettyPrinter::printInstruction(
     std::ostream& os, const gtirb::CodeBlock& block, const cs_insn& inst,
     const gtirb::Offset& offset) {
+  printPCRelativeAliasesAtOffset(
+      os, block.getByteInterval(), block.getOffset() + offset.Displacement,
+      gtirb::Addr(inst.address));
+  const auto Inline = InlineCodeSymbols.find(block.getUUID());
+  const bool BeginInline = Inline != InlineCodeSymbols.end() &&
+                           block.getAddress() &&
+                           inst.address ==
+                               static_cast<uint64_t>(*block.getAddress());
+  if (BeginInline) {
+    if (ActiveInlineCodeSymbol)
+      throw std::runtime_error("nested MASM inline-code symbol");
+    ActiveInlineCodeSymbol = Inline->second;
+    ActiveInlineCodeSymbolPrinted = false;
+  }
+  auto FinishInline = [&] {
+    if (!BeginInline) return;
+    if (!ActiveInlineCodeSymbolPrinted)
+      throw std::runtime_error("MASM inline-code symbol emitted no instruction");
+    ActiveInlineCodeSymbol = nullptr;
+  };
   // In 64-bit mode, repeated DS override bytes (3E) are semantically
   // redundant. Capstone collapses all of them into one implicit DS memory
   // segment, so printing the decoded instruction directly loses bytes. Keep
@@ -909,6 +963,7 @@ void MasmPrettyPrinter::printInstruction(
   const auto Marker = RedundantPrefixNops.find(inst.address);
   if (Marker == RedundantPrefixNops.end()) {
     PrettyPrinterBase::printInstruction(os, block, inst, offset);
+    FinishInline();
     return;
   }
   const size_t PrefixCount = Marker->second;
@@ -965,6 +1020,7 @@ void MasmPrettyPrinter::printInstruction(
   const gtirb::Offset AdjustedOffset(offset.ElementId,
                                      offset.Displacement + PrefixCount);
   PrettyPrinterBase::printInstruction(os, block, Adjusted, AdjustedOffset);
+  FinishInline();
 }
 
 std::optional<std::string>
@@ -1008,6 +1064,10 @@ void MasmPrettyPrinter::printSymbolDefinition(std::ostream& Stream,
   if (AddressAliases.count(Symbol.getUUID()) != 0) {
     return;
   }
+  if (InlineCodeSymbolUUIDs.count(Symbol.getUUID()) != 0)
+    return;
+  if (InlineDataSymbolUUIDs.count(Symbol.getUUID()) != 0)
+    return;
   std::string Name = getSymbolName(Symbol);
   // In MASM procedures can be exported by declaring "PROC EXPORT"
   // Non-procedures (data) need to be declared "PUBLIC" AND
@@ -1335,12 +1395,78 @@ void MasmPrettyPrinter::printByte(std::ostream& os, std::byte byte) {
      << std::setw(2) << static_cast<uint32_t>(byte) << 'H' << std::dec;
 }
 
+void MasmPrettyPrinter::printEA(std::ostream& os, gtirb::Addr ea) {
+  if (ActiveInlineCodeSymbol && !ActiveInlineCodeSymbolPrinted &&
+      ActiveInlineCodeSymbol->getAddress() &&
+      *ActiveInlineCodeSymbol->getAddress() == ea) {
+    const std::string Name = getSymbolName(*ActiveInlineCodeSymbol);
+    os << Name
+       << (ascii_str_tolower(Name).rfind("pd_", 0) == 0 ? ":: " : " ");
+    ActiveInlineCodeSymbolPrinted = true;
+    return;
+  }
+  if (ActiveInlineDataSymbol && !ActiveInlineDataSymbolPrinted &&
+      ActiveInlineDataSymbol->getAddress() &&
+      *ActiveInlineDataSymbol->getAddress() == ea) {
+    os << getSymbolName(*ActiveInlineDataSymbol) << ' ';
+    ActiveInlineDataSymbolPrinted = true;
+    return;
+  }
+  PrettyPrinterBase::printEA(os, ea);
+}
+
+void MasmPrettyPrinter::printPCRelativeAliasesAtOffset(
+    std::ostream& os, const gtirb::ByteInterval* Interval,
+    uint64_t Displacement, gtirb::Addr EA) {
+  const auto IntervalAliases = PCRelativeAliasesByOffset.find(Interval);
+  if (IntervalAliases == PCRelativeAliasesByOffset.end())
+    return;
+  const auto Aliases = IntervalAliases->second.find(Displacement);
+  if (Aliases == IntervalAliases->second.end())
+    return;
+  for (const auto* Alias : Aliases->second) {
+    if (!PrintedPCRelativeAliases.insert(Alias->getUUID()).second)
+      continue;
+    os << getSymbolName(*Alias) << " = " << syntax.programCounter();
+    if (*Alias->getAddress() > EA)
+      os << " + " << (*Alias->getAddress() - EA);
+    else if (*Alias->getAddress() < EA)
+      os << " - " << (EA - *Alias->getAddress());
+    os << '\n';
+  }
+}
+
 void MasmPrettyPrinter::printBlock(std::ostream& os,
                                    const gtirb::DataBlock& Block) {
+  if (const auto Nops = FixedNops.find(Block.getUUID());
+      Nops != FixedNops.end())
+    for (uint64_t Index = 0; Index < Nops->second; ++Index)
+      os << syntax.tab() << syntax.nop() << '\n';
   if (const auto Padding = FixedPadding.find(Block.getUUID());
       Padding != FixedPadding.end() && Padding->second != 0) {
     os << syntax.tab() << "DB " << Padding->second << " DUP(0)\n";
   }
+  const auto Inline = InlineDataSymbols.find(Block.getUUID());
+  if (Inline == InlineDataSymbols.end()) {
+    PrettyPrinterBase::printBlock(os, Block);
+    return;
+  }
+  if (ActiveInlineDataSymbol)
+    throw std::runtime_error("nested MASM inline-data symbol");
+  ActiveInlineDataSymbol = Inline->second;
+  ActiveInlineDataSymbolPrinted = false;
+  PrettyPrinterBase::printBlock(os, Block);
+  if (!ActiveInlineDataSymbolPrinted)
+    throw std::runtime_error("MASM inline-data symbol emitted no data line");
+  ActiveInlineDataSymbol = nullptr;
+}
+
+void MasmPrettyPrinter::printBlock(std::ostream& os,
+                                   const gtirb::CodeBlock& Block) {
+  if (const auto Nops = FixedNops.find(Block.getUUID());
+      Nops != FixedNops.end())
+    for (uint64_t Index = 0; Index < Nops->second; ++Index)
+      os << syntax.tab() << syntax.nop() << '\n';
   PrettyPrinterBase::printBlock(os, Block);
 }
 
@@ -1409,7 +1535,8 @@ void MasmPrettyPrinter::printBlockContents(
         }
         const uint64_t Remaining = DataObject.getSize() - Offset;
         if ((Width == 1 || Width == 2 || Width == 4 || Width == 8) &&
-            Count > 1 && Count <= Remaining / Width) {
+            Count >= 1 && (Count > 1 || Style == 1 || Style == 3) &&
+            Count <= Remaining / Width) {
           const uint64_t Total = Width * Count;
           bool HasSymbolicExpression = false;
           for (uint64_t I = 0; I < Total; ++I) {
@@ -1435,6 +1562,21 @@ void MasmPrettyPrinter::printBlockContents(
               for (uint64_t I = 1; I < Count; ++I)
                 ValidRepeat &= ValueAt(I) == Value;
             }
+            if (Style == 3 && Width == 1) {
+              for (uint64_t I = 0; I < Count; ++I) {
+                const gtirb::Addr EA =
+                    *DataObject.getAddress() + Offset + I;
+                std::stringstream DataLine;
+                printEA(DataLine, EA);
+                printByte(DataLine,
+                          static_cast<std::byte>(ValueAt(I)));
+                printCommentableLine(DataLine, os, EA);
+                os << '\n';
+              }
+              if (Offset + Total < DataObject.getSize())
+                printBlockContents(os, DataObject, Offset + Total);
+              return;
+            }
             if (ValidRepeat) {
               const gtirb::Addr EA = *DataObject.getAddress() + Offset;
               std::stringstream DataLine;
@@ -1457,7 +1599,11 @@ void MasmPrettyPrinter::printBlockContents(
                 DataLine << ')';
               } else {
                 if (Width == 1)
-                  DataLine << syntax.byteData();
+                  DataLine << (ActiveInlineDataSymbol &&
+                                       InlineDBSymbolUUIDs.count(
+                                           ActiveInlineDataSymbol->getUUID())
+                                   ? "DB"
+                                   : syntax.byteData());
                 else if (Width == 2)
                   DataLine << syntax.wordData();
                 else if (Width == 4)
@@ -1479,6 +1625,57 @@ void MasmPrettyPrinter::printBlockContents(
             }
           }
         }
+      }
+      const uint64_t CurrentDisplacement =
+          DataObject.getOffset() + Offset;
+      const uint64_t EndDisplacement =
+          DataObject.getOffset() + DataObject.getSize();
+      const bool HasGroupAfter = std::any_of(
+          GroupInterval->second.begin(), GroupInterval->second.end(),
+          [&](const auto& Item) {
+            return CurrentDisplacement < Item.first &&
+                   Item.first < EndDisplacement;
+          });
+      const bool HasDataTypeHere =
+          DataTypes && DataTypes->find(Key) != DataTypes->end();
+      if (HasGroupAfter && !HasDataTypeHere) {
+        if (auto Expressions =
+                DataObject.getByteInterval()->findSymbolicExpressionsAtOffset(
+                    DataObject.getOffset() + Offset);
+            !Expressions.empty()) {
+          const auto Expression = Expressions.front();
+          const uint64_t Width = getSymbolicExpressionSize(Expression);
+          if (Width == 0 || Width > DataObject.getSize() - Offset) {
+            PrettyPrinterBase::printBlockContents(os, DataObject, Offset);
+            return;
+          }
+          const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+          printComments(os, gtirb::Offset(DataObject.getUUID(), Offset),
+                        Width);
+          std::stringstream DataLine;
+          printEA(DataLine, EA);
+          printSymbolicData(DataLine, Expression, Width,
+                            aux_data::getEncodingType(DataObject));
+          printCommentableLine(DataLine, os, EA);
+          os << '\n';
+          printSymbolicDataFollowingComments(os, EA);
+          if (Offset + Width < DataObject.getSize())
+            printBlockContents(os, DataObject, Offset + Width);
+          return;
+        }
+        const gtirb::Addr EA = *DataObject.getAddress() + Offset;
+        printComments(os, gtirb::Offset(DataObject.getUUID(), Offset), 1);
+        std::stringstream DataLine;
+        printEA(DataLine, EA);
+        const auto Bytes = DataObject.bytes<uint8_t>();
+        printByte(DataLine, static_cast<std::byte>(
+                                static_cast<unsigned char>(
+                                    *(Bytes.begin() + Offset))));
+        printCommentableLine(DataLine, os, EA);
+        os << '\n';
+        if (Offset + 1 < DataObject.getSize())
+          printBlockContents(os, DataObject, Offset + 1);
+        return;
       }
     }
     if (DataTypes) {

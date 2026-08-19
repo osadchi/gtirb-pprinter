@@ -49,9 +49,13 @@ void registerAuxDataTypes() {
   gtirb::AuxDataContainer::registerAuxDataType<MasmPCEquates>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmDataTypes>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmByteLabels>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmInlineDataSymbols>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmInlineDBSymbols>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmInlineCodeSymbols>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmImageRelativeAddends>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmDataGroups>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmFixedPadding>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmFixedNops>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmExplicitByteBlocks>();
   gtirb::AuxDataContainer::registerAuxDataType<ExportEntries>();
   gtirb::AuxDataContainer::registerAuxDataType<ImportEntries>();

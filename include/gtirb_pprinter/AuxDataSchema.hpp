@@ -122,6 +122,24 @@ struct MasmByteLabels {
   typedef std::set<gtirb::UUID> Type;
 };
 
+/// \brief Data symbols printed inline with their first MASM data directive.
+struct MasmInlineDataSymbols {
+  static constexpr const char* Name = "masmInlineDataSymbols";
+  typedef std::set<gtirb::UUID> Type;
+};
+
+/// \brief Inline data symbols whose byte-list directive must use DB spelling.
+struct MasmInlineDBSymbols {
+  static constexpr const char* Name = "masmInlineDBSymbols";
+  typedef std::set<gtirb::UUID> Type;
+};
+
+/// \brief Code symbols printed inline with their first MASM instruction.
+struct MasmInlineCodeSymbols {
+  static constexpr const char* Name = "masmInlineCodeSymbols";
+  typedef std::set<gtirb::UUID> Type;
+};
+
 /// \brief IMAGEREL expressions whose nonzero addends must be emitted by MASM.
 struct MasmImageRelativeAddends {
   static constexpr const char* Name = "masmImageRelativeAddends";
@@ -138,6 +156,12 @@ struct MasmDataGroups {
 /// \brief Fixed zero padding emitted before selected MASM blocks.
 struct MasmFixedPadding {
   static constexpr const char* Name = "masmFixedPadding";
+  typedef std::map<gtirb::UUID, uint64_t> Type;
+};
+
+/// \brief One-byte NOP mnemonics emitted before selected MASM blocks.
+struct MasmFixedNops {
+  static constexpr const char* Name = "masmFixedNops";
   typedef std::map<gtirb::UUID, uint64_t> Type;
 };
 
