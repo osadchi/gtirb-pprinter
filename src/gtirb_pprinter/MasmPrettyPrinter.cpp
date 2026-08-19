@@ -128,6 +128,9 @@ MasmPrettyPrinter::MasmPrettyPrinter(gtirb::Context& context_,
   }
 
   DataTypes = module.getAuxData<gtirb::schema::MasmDataTypes>();
+  if (const auto* Labels =
+          module.getAuxData<gtirb::schema::MasmByteLabels>())
+    ByteLabels.insert(Labels->begin(), Labels->end());
   ImageRelativeAddendOffsets =
       module.getAuxData<gtirb::schema::MasmImageRelativeAddends>();
   if (const auto* Groups =
@@ -1030,7 +1033,11 @@ void MasmPrettyPrinter::printSymbolDefinition(std::ostream& Stream,
         TypedLabelWidth = Found->second;
       }
     }
-    if (!Symbol.getAtEnd() && AddressGenerated &&
+    if (ByteLabels.count(Symbol.getUUID()) != 0) {
+      if (Symbol.getAtEnd())
+        throw std::runtime_error("masmByteLabels marker names an at-end symbol");
+      Stream << Name << " LABEL BYTE\n";
+    } else if (!Symbol.getAtEnd() && AddressGenerated &&
         StartsWithSymbolicExpression &&
         (TypedLabelWidth == 2 || TypedLabelWidth == 4 ||
          TypedLabelWidth == 8)) {

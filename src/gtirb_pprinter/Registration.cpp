@@ -48,6 +48,7 @@ void registerAuxDataTypes() {
   gtirb::AuxDataContainer::registerAuxDataType<MasmRedundantPrefixNops>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmPCEquates>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmDataTypes>();
+  gtirb::AuxDataContainer::registerAuxDataType<MasmByteLabels>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmImageRelativeAddends>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmDataGroups>();
   gtirb::AuxDataContainer::registerAuxDataType<MasmFixedPadding>();

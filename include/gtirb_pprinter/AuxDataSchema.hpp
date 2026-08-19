@@ -116,6 +116,12 @@ struct MasmDataTypes {
   typedef std::map<gtirb::Offset, uint64_t> Type;
 };
 
+/// \brief Data symbols that MASM should emit as standalone LABEL BYTE rows.
+struct MasmByteLabels {
+  static constexpr const char* Name = "masmByteLabels";
+  typedef std::set<gtirb::UUID> Type;
+};
+
 /// \brief IMAGEREL expressions whose nonzero addends must be emitted by MASM.
 struct MasmImageRelativeAddends {
   static constexpr const char* Name = "masmImageRelativeAddends";

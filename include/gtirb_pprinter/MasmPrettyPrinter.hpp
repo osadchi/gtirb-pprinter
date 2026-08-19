@@ -199,6 +199,7 @@ private:
   std::unordered_map<uint64_t, uint64_t> PCRelativeBranches;
   std::unordered_map<uint64_t, uint64_t> RedundantPrefixNops;
   const gtirb::schema::MasmDataTypes::Type* DataTypes{};
+  std::unordered_set<gtirb::UUID> ByteLabels;
   const gtirb::schema::MasmImageRelativeAddends::Type*
       ImageRelativeAddendOffsets{};
   bool PrintImageRelativeAddend{false};
